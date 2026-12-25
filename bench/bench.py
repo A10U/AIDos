@@ -1,18 +1,21 @@
 """Compares an AI agent run by a plain loop with the same agent policed by the kernel.
 
-Run: python3 bench.py [runs per arm, even]    Appends every run to results.jsonl.
+Run: python3 bench.py [runs per arm]    Appends every run to results.jsonl.
 """
 
+import contextlib
 import json
 import os
 import shutil
 import signal
+import socket
 import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -20,10 +23,49 @@ KERNEL = HERE.parent / "kernel-rs"
 sys.path.append(str(KERNEL))
 from vm import Vm  # noqa: E402
 
-URL = "http://127.0.0.1:11434"
+TASKS = sorted(path.name for path in (HERE / "tasks").iterdir())
 MODEL = "qwen2.5-coder:7b"
+DRAFT = "qwen2.5-coder:0.5b"
 MAX_STEPS = 5
 TIMEOUT_MS = 120_000
+
+
+@contextlib.contextmanager
+def model_server():
+    """Runs MODEL in llama.cpp and yields its address.
+
+    Speculative decoding: guess the next words by copying from the prompt or asking the small DRAFT
+    model, and let MODEL check many guesses at once. It decides every word, only 2 to 4 times faster.
+    """
+
+    def file(name):  # the models Ollama downloaded
+        text = subprocess.check_output(["ollama", "show", "--modelfile", name], text=True)
+        return next(line[5:] for line in text.splitlines() if line.startswith("FROM /"))
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = str(probe.getsockname()[1])
+    command = ["llama-server", "-m", file(MODEL), "-c", "8192", "-np", "1", "-ngl", "99", "--port", port]
+    command += ["--cache-ram", "0"]
+    command += ["--spec-type", "ngram-simple,draft-simple", "-md", file(DRAFT), "--spec-draft-n-max", "4"]
+    command += ["--spec-ngram-simple-size-n", "6", "--spec-ngram-simple-size-m", "24"]
+    url = f"http://127.0.0.1:{port}"
+    with open(HERE / "server.log", "w") as log:
+        server = subprocess.Popen(command, stdout=log, stderr=log)
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                urllib.request.urlopen(f"{url}/health", timeout=1).close()
+                break
+            except OSError:
+                if server.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"the model did not start, see {HERE / 'server.log'}") from None
+                time.sleep(0.2)
+        yield url
+    finally:
+        server.kill()
+        server.wait()
 
 
 class Plain:
@@ -112,6 +154,7 @@ def run(task, arm, seed, model, url, max_steps, timeout_ms):
                 # both arms get the same seed for the same step, so runs can be compared in pairs
                 step_seed = seed * 1000 + result["steps"]
                 command = [sys.executable, HERE / "step.py", workdir, url, model, str(step_seed)]
+                command.append("later" if result["steps"] else "first")
                 with subprocess.Popen(
                     command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
                 ) as proc:
@@ -142,19 +185,16 @@ def run(task, arm, seed, model, url, max_steps, timeout_ms):
 
 def main():
     runs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    if runs < 2 or runs % 2:
-        sys.exit("runs must be even: the arm that goes second is faster, so each must go first equally often")
     build_kernel()
-    tasks = sorted(path.name for path in (HERE / "tasks").iterdir())
-    # load the model first, or the first run pays for it
-    run(tasks[0], "plain", 0, MODEL, URL, 1, TIMEOUT_MS)
     results = []
-    with open(HERE / "results.jsonl", "a") as log:
-        for task in tasks:
+    with model_server() as url, open(HERE / "results.jsonl", "a") as log:
+        # the first call is slow, do not let the first run pay for it
+        run(TASKS[0], "plain", 0, MODEL, url, 1, TIMEOUT_MS)
+        for task in TASKS:
             for seed in range(1, runs + 1):
-                # swap the order every run: the second arm is about 2 s faster on the same prompts
+                # swap the order every run, in case going second helps
                 for arm in sorted(ARMS, reverse=seed % 2 == 0):
-                    result = run(task, arm, seed, MODEL, URL, MAX_STEPS, TIMEOUT_MS)
+                    result = run(task, arm, seed, f"{MODEL} + {DRAFT}", url, MAX_STEPS, TIMEOUT_MS)
                     result["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                     print(json.dumps(result), file=log, flush=True)
                     print(f"{task} seed={seed} {arm:6} {result['outcome']} steps={result['steps']}"

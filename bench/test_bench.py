@@ -1,6 +1,7 @@
 """Checks the bench itself with a fake model. Run: python3 test_bench.py"""
 
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -27,16 +28,21 @@ BAD = "def merge_intervals(intervals):\n    return None\n"
 class FakeModel(BaseHTTPRequestHandler):
     replies = []  # one per call, the last one repeats; a number means hang that many seconds
     calls = 0
+    reuse = []  # cache_prompt of every call
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeModel.reuse.append(body["cache_prompt"])
         reply = self.replies[min(FakeModel.calls, len(self.replies) - 1)]
         FakeModel.calls += 1
         if isinstance(reply, (int, float)):
             time.sleep(reply)
             return
         content = f"Here is the fix:\n```python\n{reply}```\n"
-        body = {"message": {"content": content}, "prompt_eval_count": 100, "eval_count": 10}
+        body = {
+            "choices": [{"message": {"content": content}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+        }
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
@@ -61,7 +67,7 @@ class BenchTest(unittest.TestCase):
 
     def run_both(self, replies, max_steps=3, timeout_ms=20_000):
         for arm in bench.ARMS:
-            FakeModel.replies, FakeModel.calls = replies, 0
+            FakeModel.replies, FakeModel.calls, FakeModel.reuse = replies, 0, []
             yield bench.run("merge_intervals", arm, 1, "fake", self.url, max_steps, timeout_ms)
 
     def test_passes_once_the_model_gets_it_right(self):
@@ -73,6 +79,8 @@ class BenchTest(unittest.TestCase):
         for result in self.run_both([BAD]):
             self.assertEqual((result["outcome"], result["steps"]), ("max_steps", 3))
             self.assertEqual(FakeModel.calls, 3)
+            # a run may reuse its own prompts, but not those of the other arm
+            self.assertEqual(FakeModel.reuse, [False, True, True])
 
     def test_kills_a_hung_model_call_at_the_timeout(self):
         for result in self.run_both([30], timeout_ms=1000):
@@ -83,6 +91,17 @@ class BenchTest(unittest.TestCase):
         for arm in bench.ARMS:
             with self.subTest(arm), self.assertRaises(RuntimeError):
                 bench.run("merge_intervals", arm, 1, "fake", "http://127.0.0.1:1", 3, 20_000)
+
+
+class TasksTest(unittest.TestCase):
+    def test_every_task_starts_broken(self):
+        for task in bench.TASKS:
+            with self.subTest(task), tempfile.TemporaryDirectory() as tmp:
+                workdir = Path(tmp).resolve()
+                shutil.copytree(bench.HERE / "tasks" / task, workdir, dirs_exist_ok=True)
+                passed, output = step.run_tests(workdir)
+                self.assertFalse(passed)
+                self.assertIn("FAILED", output)
 
 
 class SandboxTest(unittest.TestCase):

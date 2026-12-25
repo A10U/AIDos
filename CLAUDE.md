@@ -2,7 +2,7 @@
 
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
-`bench/`: a local model (Ollama, `qwen2.5-coder:7b`) fixes the bugs in `bench/tasks/`, run by a plain loop (`plain`) or policed by the kernel (`kernel`).
+`bench/`: a local model (`qwen2.5-coder:7b`, downloaded with Ollama, run by llama.cpp with speculative decoding by `qwen2.5-coder:0.5b`) fixes the bugs in `bench/tasks/`, run by a plain loop (`plain`) or policed by the kernel (`kernel`).
 
 Run from `bench/`:
 
