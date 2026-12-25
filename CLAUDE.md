@@ -2,6 +2,10 @@
 
 A small layer on macOS/Linux that gets more correct AI work done per minute, using only methods that won a measurement. Formerly "AIOS".
 
+`aidos/`: the tool itself. `aidos.py run` lets Claude Opus (through the `claude` command) fix one Python file on a copy until the tests pass, then asks before it changes the real file. `--local` uses the bench's model instead. Interrupted work is kept in `~/.aidos`. It shares `bench/step.py` and `bench/bench.py`, so run both test files after changing those. From `aidos/`:
+
+- `python3 test_aidos.py` checks it with a fake model and a fake `claude`
+
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
 `bench/`: a local model (`qwen2.5-coder:7b`, downloaded with Ollama, run by llama.cpp with speculative decoding by `qwen2.5-coder:0.5b`) fixes the bugs in `bench/tasks/`, in three ways: `plain` starts over after a crash, `host` has checkpoints on disk, `kernel` has the same checkpoints but the kernel counts steps and time.
@@ -11,7 +15,9 @@ Run from `bench/`:
 - `python3 bench.py --runs 2 --crash-at 4 --task inventory` runs the real benchmark and kills everything once, during step 4. All options can be left out. Never run two at once: they share the GPU and spoil the timings
 - `python3 test_bench.py` checks the bench and its sandbox with a fake model
 
-What made the model faster here, measured on an M4 with the 7B model (keep only what wins a measurement):
+The biggest gain is the model: on one Python bug with hidden tests, the local 7B model was right 0 of 13 times, Claude Haiku 5.5 and Opus 5.6 both 10 of 10. On three assembly functions, twice each: 0, 5 and 6 of 6. Asking for the smallest change did not help.
+
+What made the local model faster, measured on an M4 with the 7B model (keep only what wins a measurement):
 
 - Works, in use: speculative decoding (1.6 to 2.9 times), llama.cpp's `--cache-ram` for jobs that share a long context (2.1 times on 6 jobs), checkpoints after a crash (about 30%), a test output without noise (about 23%, 28 paired runs). Rows in `results.jsonl` before 2026-12-25 18:00 used the long test output
 - Did not help: our own kernel (a tie with checkpoints on the host), sorting the queue by context (`--cache-ram` does the same), 4 answers at once and replies with only the changed lines (both slower, one run each), asking for the cause first (no clear difference)
