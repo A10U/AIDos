@@ -1,0 +1,127 @@
+"""Checks the bench itself with a fake model. Run: python3 test_bench.py"""
+
+import json
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import bench
+import step
+
+GOOD = """
+def merge_intervals(intervals):
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+"""
+BAD = "def merge_intervals(intervals):\n    return None\n"
+
+
+class FakeModel(BaseHTTPRequestHandler):
+    replies = []  # one per call, the last one repeats; a number means hang that many seconds
+    calls = 0
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        reply = self.replies[min(FakeModel.calls, len(self.replies) - 1)]
+        FakeModel.calls += 1
+        if isinstance(reply, (int, float)):
+            time.sleep(reply)
+            return
+        content = f"Here is the fix:\n```python\n{reply}```\n"
+        body = {"message": {"content": content}, "prompt_eval_count": 100, "eval_count": 10}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+class BenchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        bench.build_kernel()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+        cls.server.daemon_threads = True
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def run_both(self, replies, max_steps=3, timeout_ms=20_000):
+        for arm in bench.ARMS:
+            FakeModel.replies, FakeModel.calls = replies, 0
+            yield bench.run("merge_intervals", arm, 1, "fake", self.url, max_steps, timeout_ms)
+
+    def test_passes_once_the_model_gets_it_right(self):
+        for result in self.run_both([BAD, GOOD]):
+            self.assertEqual((result["outcome"], result["steps"]), ("passed", 2))
+            self.assertEqual((result["tokens_in"], result["tokens_out"]), (200, 20))
+
+    def test_stops_at_max_steps(self):
+        for result in self.run_both([BAD]):
+            self.assertEqual((result["outcome"], result["steps"]), ("max_steps", 3))
+            self.assertEqual(FakeModel.calls, 3)
+
+    def test_kills_a_hung_model_call_at_the_timeout(self):
+        for result in self.run_both([30], timeout_ms=1000):
+            self.assertEqual((result["outcome"], result["steps"]), ("timeout", 0))
+            self.assertLess(result["seconds"], 3)
+
+    def test_a_broken_model_server_is_not_scored_as_a_model_failure(self):
+        for arm in bench.ARMS:
+            with self.subTest(arm), self.assertRaises(RuntimeError):
+                bench.run("merge_intervals", arm, 1, "fake", "http://127.0.0.1:1", 3, 20_000)
+
+
+class SandboxTest(unittest.TestCase):
+    def run_code(self, code):
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp).resolve()
+            (workdir / "test_solution.py").write_text(
+                "import unittest\nfrom solution import go\n"
+                "class T(unittest.TestCase):\n    def test(self): go()\n"
+            )
+            (workdir / "solution.py").write_text(code)
+            result = step.run_tests(workdir)
+            self.assertFalse((workdir / "planted").exists())
+            return result
+
+    def test_harmless_code_runs(self):
+        passed, output = self.run_code("def go(): pass\n")
+        self.assertTrue(passed, output)
+
+    def test_blocks_writes_network_home_and_child_processes(self):
+        for code in (
+            "open('planted', 'w')",
+            "__import__('socket').create_connection(('127.0.0.1', 11434), 2)",
+            "__import__('os').listdir(%r)" % str(Path.home()),
+            "__import__('subprocess').run(['/usr/bin/true'])",
+        ):
+            with self.subTest(code):
+                passed, output = self.run_code(f"def go(): {code}\n")
+                self.assertFalse(passed)
+                self.assertIn("Operation not permitted", output)
+
+    def test_exiting_early_is_not_a_pass(self):
+        self.assertFalse(self.run_code("__import__('os')._exit(0)\n")[0])
+
+    def test_endless_loop_is_cut_off(self):
+        passed, output = self.run_code("while True: pass\n")
+        self.assertFalse(passed)
+        self.assertIn("timed out", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
