@@ -24,17 +24,18 @@ SANDBOX = f"""
 (allow file-write-data (literal "/dev/null"))
 """
 
+# What stays the same comes first: the server only reads a prompt from its first change on.
 PROMPT = """Fix the bug in solution.py so that all tests pass.
 Reply with the complete new solution.py in one ```python code block.
-
-solution.py:
-```python
-{code}
-```
 
 test_solution.py:
 ```python
 {tests}
+```
+
+solution.py:
+```python
+{code}
 ```
 
 Test output:
@@ -69,15 +70,18 @@ def run_tests(workdir):
     return passed, re.sub(r" in \d+\.\d+s", "", output)[-4000:]
 
 
-def ask_model(url, model, seed, prompt):
+def ask_model(url, model, seed, prompt, first):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "stream": False,
-        "options": {"seed": seed, "temperature": 0.7, "num_ctx": 8192, "num_predict": 2048},
+        "seed": seed,
+        "temperature": 0.7,
+        "max_tokens": 2048,
+        # a run may reuse its own prompts, but not those of the other arm
+        "cache_prompt": not first,
     }
     request = urllib.request.Request(
-        f"{url}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"}
+        f"{url}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"}
     )
     with urllib.request.urlopen(request) as response:
         return json.load(response)
@@ -85,6 +89,7 @@ def ask_model(url, model, seed, prompt):
 
 def main():
     workdir, url, model, seed = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+    first = sys.argv[5] == "first"
     solution = workdir / "solution.py"
     # shortcut: the model never sees its earlier attempts, add them if it keeps repeating a mistake
     prompt = PROMPT.format(
@@ -92,15 +97,15 @@ def main():
         tests=(workdir / "test_solution.py").read_text(),
         output=run_tests(workdir)[1],
     )
-    reply = ask_model(url, model, seed, prompt)
-    if match := re.search(r"```python\n(.*?)```", reply["message"]["content"], re.DOTALL):
+    reply = ask_model(url, model, seed, prompt, first)
+    if match := re.search(r"```python\n(.*?)```", reply["choices"][0]["message"]["content"], re.DOTALL):
         solution.write_text(match[1])
     passed, _ = run_tests(workdir)
     result = {
         "passed": passed,
         "answered": match is not None,
-        "tokens_in": reply["prompt_eval_count"],
-        "tokens_out": reply["eval_count"],
+        "tokens_in": reply["usage"]["prompt_tokens"],
+        "tokens_out": reply["usage"]["completion_tokens"],
     }
     print(json.dumps(result))
 
