@@ -2,6 +2,19 @@
 
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
+`bench/`: a local model (Ollama, `qwen2.5-coder:7b`) fixes the bugs in `bench/tasks/`, run by a plain loop (`plain`) or policed by the kernel (`kernel`).
+
+Run from `bench/`:
+
+- `python3 bench.py 4` runs the real benchmark. Never run two at once: they share the GPU and spoil the timings
+- `python3 test_bench.py` checks the bench and its sandbox with a fake model
+
+`asm-llm/`: a demo, separate from the bench. ARM64 assembly that boots without an OS and runs a 15M-parameter story model with 8-bit weights. From `asm-llm/`:
+
+- `python3 run.py` to chat, `python3 run.py --check` for a regression check of whole stories
+- `python3 test_math.py` after every change to `math.s`: right answers, registers restored, no writes out of bounds
+- `python3 test_math.py --speed` before tuning: how far `qmatvec` is from the memory's speed limit
+
 Run from `kernel-rs/`:
 
 - `cargo run` boots it with the serial port on your terminal (stop it with `pkill qemu-system-aarch64`)
@@ -18,9 +31,10 @@ The kernel sends `{"event":"ready"}` after boot. Then each line in gets one line
 | `{"task_id":"t1","event":"step","payload":...}` | `checkpoint`, or `stopped` with reason `max_steps` |
 | `{"task_id":"t1","event":"finish"}` | `finished` |
 
-- Task replies carry `task_id`, `checkpoint_id` (steps done so far) and `elapsed_ms`.
+- Task replies carry `task_id`, `checkpoint_id` (steps allowed so far) and `elapsed_ms`.
 - `stopped` with reason `timeout` arrives on its own, without a request.
 - `error` reasons: `bad_message`, `line_too_long`, `busy`, `no_budget`, `unknown_task`.
+- Send `step` before doing the step. Then exactly `max_steps` steps run, and a step that crashes still counts.
 - `payload` is ignored: the host stores the task's data under the `checkpoint_id`.
 - To resume after a crash, send `start` with the last `checkpoint_id`. The clock restarts, so the host must subtract the time already used from `timeout_ms`.
 - `task_id` is at most 64 bytes (about 21 Thai characters).
