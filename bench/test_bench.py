@@ -147,6 +147,26 @@ class TasksTest(unittest.TestCase):
                 self.assertFalse(passed)
                 self.assertIn("FAILED", output)
 
+    def test_output_for_the_model_is_short_but_says_what_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp).resolve()
+            shutil.copytree(bench.HERE / "tasks" / "merge_intervals", workdir, dirs_exist_ok=True)
+            _, output = step.run_tests(workdir)
+            for useful in (
+                "FAIL: test_contained",
+                "merge_intervals([[1, 10], [2, 3]]), [[1, 10]])",
+                "AssertionError: Lists differ: [[1, 3]] != [[1, 10]]",
+                "FAILED (failures=3)",
+            ):
+                self.assertIn(useful, output)
+            for noise in ("Traceback", "^^^", "=====", "-----", "First differing", "\n\n"):
+                self.assertNotIn(noise, output)
+
+            (workdir / "solution.py").write_text("def merge_intervals(intervals):\n    print('hi')\n    return 1 / 0\n")
+            _, output = step.run_tests(workdir)
+            for useful in ("hi", 'File "solution.py", line 3', "return 1 / 0", "ZeroDivisionError"):
+                self.assertIn(useful, output)
+
 
 class SandboxTest(unittest.TestCase):
     def run_code(self, code):
