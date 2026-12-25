@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -29,12 +30,17 @@ class FakeModel(BaseHTTPRequestHandler):
     replies = []  # one per call, the last one repeats; a number means hang that many seconds
     calls = 0
     reuse = []  # cache_prompt of every call
+    prompts = []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeModel.reuse.append(body["cache_prompt"])
+        FakeModel.prompts.append(body["messages"][0]["content"])
         reply = self.replies[min(FakeModel.calls, len(self.replies) - 1)]
         FakeModel.calls += 1
+        if isinstance(reply, tuple):  # slow, then an answer
+            time.sleep(reply[0])
+            reply = reply[1]
         if isinstance(reply, (int, float)):
             time.sleep(reply)
             return
@@ -65,27 +71,65 @@ class BenchTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def run_both(self, replies, max_steps=3, timeout_ms=20_000):
+    def run_one(self, arm, replies, max_steps=3, timeout_ms=20_000, crash_at=None):
+        FakeModel.replies, FakeModel.calls, FakeModel.reuse, FakeModel.prompts = replies, 0, [], []
+        return bench.run(
+            "merge_intervals", arm, 1, "fake", self.url, max_steps, timeout_ms, crash_at, crash_after_s=0.4
+        )
+
+    def run_all(self, replies, **options):
         for arm in bench.ARMS:
-            FakeModel.replies, FakeModel.calls, FakeModel.reuse = replies, 0, []
-            yield bench.run("merge_intervals", arm, 1, "fake", self.url, max_steps, timeout_ms)
+            yield self.run_one(arm, replies, **options)
 
     def test_passes_once_the_model_gets_it_right(self):
-        for result in self.run_both([BAD, GOOD]):
+        for result in self.run_all([BAD, GOOD]):
             self.assertEqual((result["outcome"], result["steps"]), ("passed", 2))
             self.assertEqual((result["tokens_in"], result["tokens_out"]), (200, 20))
 
     def test_stops_at_max_steps(self):
-        for result in self.run_both([BAD]):
+        for result in self.run_all([BAD]):
             self.assertEqual((result["outcome"], result["steps"]), ("max_steps", 3))
             self.assertEqual(FakeModel.calls, 3)
             # a run may reuse its own prompts, but not those of the other arm
             self.assertEqual(FakeModel.reuse, [False, True, True])
 
     def test_kills_a_hung_model_call_at_the_timeout(self):
-        for result in self.run_both([30], timeout_ms=1000):
+        for result in self.run_all([30], timeout_ms=1000):
             self.assertEqual((result["outcome"], result["steps"]), ("timeout", 0))
             self.assertLess(result["seconds"], 3)
+
+    def test_after_a_crash_plain_starts_over(self):
+        result = self.run_one("plain", [BAD, 30, BAD, GOOD], crash_at=2)
+        self.assertEqual((result["outcome"], result["steps"], result["crashes"]), ("passed", 3, 1))
+        self.assertIn("intervals.sort()", FakeModel.prompts[2])  # the original code
+
+    def test_after_a_crash_the_others_continue_with_the_saved_code(self):
+        for arm in ("host", "kernel"):
+            with self.subTest(arm):
+                result = self.run_one(arm, [BAD, 30, GOOD], crash_at=2)
+                self.assertEqual((result["outcome"], result["steps"], result["crashes"]), ("passed", 2, 1))
+                self.assertIn("return None", FakeModel.prompts[2])  # the code after step 1
+                self.assertEqual(FakeModel.reuse, [False, True, False])
+
+    def test_a_crashed_step_uses_up_budget(self):
+        for arm in ("host", "kernel"):
+            with self.subTest(arm):
+                result = self.run_one(arm, [BAD, 30, GOOD], max_steps=2, crash_at=2)
+                self.assertEqual((result["outcome"], result["steps"]), ("max_steps", 1))
+
+    def test_time_before_a_crash_counts(self):
+        for arm in ("host", "kernel"):
+            with self.subTest(arm):
+                # step 1 takes 1.5 s, so after the crash less than 1.5 s of the 3 s are left
+                result = self.run_one(arm, [(1.5, BAD), 30, 30], timeout_ms=3000, crash_at=2)
+                self.assertEqual(result["outcome"], "timeout")
+                self.assertLess(result["seconds"], 4)
+
+    def test_a_crash_leaves_no_process_behind(self):
+        for arm in bench.ARMS:
+            self.run_one(arm, [30, GOOD], crash_at=1)
+        left = subprocess.run(["pgrep", "-fl", f"step.py.*{self.url}|qemu-system-aarch64.*kernel-rs"], capture_output=True)
+        self.assertEqual(left.stdout, b"")
 
     def test_a_broken_model_server_is_not_scored_as_a_model_failure(self):
         for arm in bench.ARMS:
