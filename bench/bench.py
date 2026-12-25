@@ -1,8 +1,13 @@
-"""Compares an AI agent run by a plain loop with the same agent policed by the kernel.
+"""Compares three ways to run the same AI agent, also when everything is killed halfway.
 
-Run: python3 bench.py [runs per arm]    Appends every run to results.jsonl.
+plain   a loop that starts over after a crash
+host    the same loop with checkpoints on disk
+kernel  checkpoints on disk, and kernel-rs counts the steps and watches the clock
+
+python3 bench.py [--runs 2] [--crash-at STEP] [--task NAME]    Appends every run to results.jsonl.
 """
 
+import argparse
 import contextlib
 import json
 import os
@@ -26,7 +31,7 @@ from vm import Vm  # noqa: E402
 TASKS = sorted(path.name for path in (HERE / "tasks").iterdir())
 MODEL = "qwen2.5-coder:7b"
 DRAFT = "qwen2.5-coder:0.5b"
-MAX_STEPS = 5
+MAX_STEPS = 8
 TIMEOUT_MS = 120_000
 
 
@@ -68,19 +73,20 @@ def model_server():
         server.wait()
 
 
-class Plain:
-    """Arm A: the host counts steps and watches the clock."""
+class Host:
+    """Counts the steps and watches the clock in this process."""
 
-    def __init__(self, max_steps, timeout_ms):
-        self.steps_left = max_steps
+    def __init__(self, max_steps, timeout_ms, allowed):
+        self.max_steps = max_steps
+        self.allowed = allowed
         self.deadline = time.monotonic() + timeout_ms / 1000
 
     def refuse_step(self):
         if time.monotonic() >= self.deadline:
             return "timeout"
-        if self.steps_left == 0:
+        if self.allowed == self.max_steps:
             return "max_steps"
-        self.steps_left -= 1
+        self.allowed += 1
 
     def wait(self, proc):
         try:
@@ -93,14 +99,14 @@ class Plain:
 
 
 class Kernel:
-    """Arm C: the kernel decides, the host only obeys."""
+    """The kernel decides, this process only obeys."""
 
-    def __init__(self, max_steps, timeout_ms):
+    def __init__(self, max_steps, timeout_ms, allowed):
         self.vm = Vm()
         try:
             self.vm.recv()  # ready
             budget = {"max_steps": max_steps, "timeout_ms": timeout_ms}
-            reply = self.vm.ask(task_id="bench", event="start", budget=budget)
+            reply = self.vm.ask(task_id="bench", event="start", budget=budget, checkpoint_id=allowed)
             if reply["event"] != "started":
                 raise RuntimeError(f"kernel refused the task: {reply}")
         except BaseException:
@@ -111,7 +117,9 @@ class Kernel:
 
     def refuse_step(self):
         reply = self.vm.ask(task_id="bench", event="step")
-        return None if reply["event"] == "checkpoint" else reply["reason"]
+        if reply["event"] != "checkpoint":
+            return reply["reason"]
+        self.allowed = reply["checkpoint_id"]
 
     def wait(self, proc):
         def report_exit():
@@ -125,7 +133,7 @@ class Kernel:
         self.vm.kill()
 
 
-ARMS = {"plain": Plain, "kernel": Kernel}
+ARMS = {"plain": Host, "host": Host, "kernel": Kernel}
 
 
 def build_kernel():
@@ -140,72 +148,147 @@ def kill_group(proc):
     proc.wait()
 
 
-def run(task, arm, seed, model, url, max_steps, timeout_ms):
-    result = {"task": task, "arm": arm, "seed": seed, "model": model, "steps": 0}
-    result |= {"unanswered": 0, "tokens_in": 0, "tokens_out": 0}
-    with tempfile.TemporaryDirectory() as tmp:
-        workdir = Path(tmp).resolve()
-        shutil.copytree(HERE / "tasks" / task, workdir, dirs_exist_ok=True)
-        booting = time.monotonic()
-        governor = ARMS[arm](max_steps, timeout_ms)
-        started = time.monotonic()
-        try:
-            while not (outcome := governor.refuse_step()):
-                # both arms get the same seed for the same step, so runs can be compared in pairs
-                step_seed = seed * 1000 + result["steps"]
-                command = [sys.executable, HERE / "step.py", workdir, url, model, str(step_seed)]
-                command.append("later" if result["steps"] else "first")
-                with subprocess.Popen(
-                    command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
-                ) as proc:
-                    try:
-                        outcome = governor.wait(proc)
-                    finally:
-                        kill_group(proc)
-                    if outcome:
-                        break
-                    if proc.returncode != 0:
-                        raise RuntimeError(f"step failed: {proc.stderr.read().decode()}")
-                    step = json.load(proc.stdout)
-                # shortcut: tokens of a killed step are lost, stream the reply to count them
-                result["steps"] += 1
-                result["unanswered"] += not step["answered"]
-                result["tokens_in"] += step["tokens_in"]
-                result["tokens_out"] += step["tokens_out"]
-                if step["passed"]:
-                    outcome = "passed"
+def save(path, checkpoint):
+    """A crash at any moment leaves either the old or the new checkpoint."""
+    part = path.with_suffix(".part")
+    with open(part, "w") as file:
+        json.dump(checkpoint, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(part, path)
+
+
+def work(folder, task, arm, seed, model, url, max_steps, timeout_ms):
+    """Runs the agent in its own process, so that it can be killed. Reports in JSON lines."""
+    folder = Path(folder)
+    path = folder / "checkpoint.json"
+    workdir = folder / "work"
+    shutil.copytree(HERE / "tasks" / task, workdir, dirs_exist_ok=True)
+    # allowed: steps the budget has paid for. done: steps that finished, a crashed one did not
+    state = {"allowed": 0, "done": 0, "elapsed_ms": 0}
+    if arm != "plain" and path.exists():
+        state = json.loads(path.read_text())
+        (workdir / "solution.py").write_text(state["solution"])
+    used_ms, started = state["elapsed_ms"], time.monotonic()
+    governor = ARMS[arm](max_steps, max(0, timeout_ms - used_ms), state["allowed"])
+    first = "first"
+    try:
+        while not (outcome := governor.refuse_step()):
+            state["allowed"] = governor.allowed
+            state["elapsed_ms"] = used_ms + int((time.monotonic() - started) * 1000)
+            state["solution"] = (workdir / "solution.py").read_text()
+            if arm != "plain":
+                save(path, state)
+            # every arm gets the same seed for the same step, so runs can be compared
+            step_seed = seed * 1000 + state["done"]
+            command = [sys.executable, HERE / "step.py", workdir, url, model, str(step_seed), first]
+            with subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+            ) as proc:
+                try:
+                    print(json.dumps({"started": state["done"] + 1}), flush=True)
+                    outcome = governor.wait(proc)
+                finally:
+                    kill_group(proc)
+                if outcome:
                     break
-            result["outcome"] = outcome
-            result["seconds"] = round(time.monotonic() - started, 3)
-            result["startup_seconds"] = round(started - booting, 3)
-        finally:
-            governor.close()
+                if proc.returncode != 0:
+                    raise RuntimeError(f"step failed: {proc.stderr.read().decode()}")
+                step = json.load(proc.stdout)
+            first = "later"
+            state["done"] += 1
+            print(json.dumps({"step": step}), flush=True)
+            if step["passed"]:
+                outcome = "passed"
+                break
+        print(json.dumps({"outcome": outcome}), flush=True)
+    finally:
+        governor.close()
+
+
+def kill_tree(proc):
+    """Kills a process and everything it started, like a power cut."""
+    children = {}
+    for line in subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True).splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    doomed = [proc.pid]
+    for pid in doomed:
+        doomed += children.get(pid, [])
+    for pid in doomed:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    proc.wait()
+
+
+def run(task, arm, seed, model, url, max_steps, timeout_ms, crash_at=None, crash_after_s=2):
+    """Runs one agent until it stops. With crash_at, everything is killed once, during that step."""
+    result = {"task": task, "arm": arm, "seed": seed, "model": model, "crash_at": crash_at}
+    result |= {"crashes": 0, "steps": 0, "unanswered": 0, "tokens_in": 0, "tokens_out": 0}
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        folder = str(Path(folder).resolve())
+        arguments = json.dumps([folder, task, arm, seed, model, url, max_steps, timeout_ms])
+        while "outcome" not in result:
+            command = [sys.executable, HERE / "bench.py", "--work", arguments]
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+                try:
+                    for line in worker.stdout:
+                        report = json.loads(line)
+                        if "outcome" in report:
+                            result["outcome"] = report["outcome"]
+                        elif step := report.get("step"):
+                            # shortcut: tokens of a killed step are lost, stream the reply to count them
+                            result["steps"] += 1
+                            result["unanswered"] += not step["answered"]
+                            result["tokens_in"] += step["tokens_in"]
+                            result["tokens_out"] += step["tokens_out"]
+                        elif report["started"] == crash_at and not result["crashes"]:
+                            time.sleep(crash_after_s)
+                            result["crashes"] = 1
+                            break
+                    else:
+                        worker.wait()
+                finally:
+                    kill_tree(worker)
+                if "outcome" not in result and not result["crashes"] or worker.returncode > 0:
+                    raise RuntimeError(worker.stderr.read().decode())
+    result["seconds"] = round(time.monotonic() - started, 3)
     return result
 
 
 def main():
-    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runs", type=int, default=2)
+    parser.add_argument("--crash-at", type=int)
+    parser.add_argument("--task", choices=TASKS)
+    parser.add_argument("--work", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if options.work:
+        return work(*json.loads(options.work))
     build_kernel()
+    tasks = [options.task] if options.task else TASKS
     results = []
     with model_server() as url, open(HERE / "results.jsonl", "a") as log:
         # the first call is slow, do not let the first run pay for it
-        run(TASKS[0], "plain", 0, MODEL, url, 1, TIMEOUT_MS)
-        for task in TASKS:
-            for seed in range(1, runs + 1):
+        run(tasks[0], "plain", 0, MODEL, url, 1, TIMEOUT_MS)
+        for task in tasks:
+            for seed in range(1, options.runs + 1):
                 # swap the order every run, in case going second helps
                 for arm in sorted(ARMS, reverse=seed % 2 == 0):
-                    result = run(task, arm, seed, f"{MODEL} + {DRAFT}", url, MAX_STEPS, TIMEOUT_MS)
+                    model = f"{MODEL} + {DRAFT}"
+                    result = run(task, arm, seed, model, url, MAX_STEPS, TIMEOUT_MS, options.crash_at)
                     result["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                     print(json.dumps(result), file=log, flush=True)
-                    print(f"{task} seed={seed} {arm:6} {result['outcome']} steps={result['steps']}"
-                          f" {result['seconds']}s", flush=True)
+                    print(f"{task} seed={seed} {arm:6} {result['outcome']} crashes={result['crashes']}"
+                          f" steps={result['steps']} {result['seconds']}s", flush=True)
                     results.append(result)
     for arm in ARMS:
         mine = [r for r in results if r["arm"] == arm]
         print(
             f"{arm:6} passed {sum(r['outcome'] == 'passed' for r in mine)}/{len(mine)}"
-            f"  median {statistics.median(r['seconds'] for r in mine):.2f}s"
-            f" + {statistics.median(r['startup_seconds'] for r in mine):.2f}s startup"
+            f"  mean {statistics.mean(r['seconds'] for r in mine):.1f}s"
+            f"  steps {sum(r['steps'] for r in mine)}"
             f"  tokens {sum(r['tokens_in'] + r['tokens_out'] for r in mine)}"
         )
 

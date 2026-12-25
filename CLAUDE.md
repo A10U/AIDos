@@ -2,11 +2,11 @@
 
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
-`bench/`: a local model (`qwen2.5-coder:7b`, downloaded with Ollama, run by llama.cpp with speculative decoding by `qwen2.5-coder:0.5b`) fixes the bugs in `bench/tasks/`, run by a plain loop (`plain`) or policed by the kernel (`kernel`).
+`bench/`: a local model (`qwen2.5-coder:7b`, downloaded with Ollama, run by llama.cpp with speculative decoding by `qwen2.5-coder:0.5b`) fixes the bugs in `bench/tasks/`, in three ways: `plain` starts over after a crash, `host` has checkpoints on disk, `kernel` has the same checkpoints but the kernel counts steps and time.
 
 Run from `bench/`:
 
-- `python3 bench.py 4` runs the real benchmark. Never run two at once: they share the GPU and spoil the timings
+- `python3 bench.py --runs 2 --crash-at 4 --task inventory` runs the real benchmark and kills everything once, during step 4. All options can be left out. Never run two at once: they share the GPU and spoil the timings
 - `python3 test_bench.py` checks the bench and its sandbox with a fake model
 
 `asm-llm/`: a demo, separate from the bench. ARM64 assembly that boots without an OS and runs a 15M-parameter story model with 8-bit weights. From `asm-llm/`:
