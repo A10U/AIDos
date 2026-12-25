@@ -29,6 +29,25 @@ class CartTest(unittest.TestCase):
             file.write(b"x")
         self.assertEqual(total([1, 2]), 3)
 """
+RUST_CODE = """/// Adds up.
+///
+/// ```
+/// assert_eq!(cart::total(&[]), 0);
+/// ```
+pub fn total(prices: &[i32]) -> i32 {
+    prices.iter().sum::<i32>() - 1
+}
+"""
+RUST_FIXED = RUST_CODE.replace(" - 1", "")
+RUST_TESTS = """
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adds() {
+        assert_eq!(super::total(&[1, 2]), 3);
+    }
+}
+"""
 
 # stands in for the claude command: saves how it was called, then gives the prepared answer
 FAKE_CLAUDE = """#!{python}
@@ -71,14 +90,14 @@ class AidosTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def fix(self, replies, answer="y", file="cart.py", rounds=3, seconds=30, model=None):
+    def fix(self, replies, answer="y", file="cart.py", rounds=3, seconds=30, model=None, test="python3 -m unittest", **limits):
         """Returns (exit code, what was printed)."""
         FakeModel.replies, FakeModel.calls, FakeModel.reuse, FakeModel.prompts = replies, 0, [], []
         out = io.StringIO()
         ask = mock.Mock(side_effect=answer) if callable(answer) else mock.Mock(return_value=answer)
         with contextlib.redirect_stdout(out), mock.patch("builtins.input", ask):
             model = model or aidos.local_model(contextlib.nullcontext(self.url))
-            code = aidos.fix(self.root, file, "python3 -m unittest", rounds, seconds, model)
+            code = aidos.fix(self.root, file, test, rounds, seconds, model, **limits)
         return code, out.getvalue()
 
     def fix_with_claude(self, out, sleep=0, exit=0, **options):
@@ -90,7 +109,7 @@ class AidosTest(unittest.TestCase):
         (bin / "reply.json").write_text(json.dumps({"out": out, "sleep": sleep, "exit": exit}))
         env = {"PATH": f"{bin}:{os.environ['PATH']}", "CLAUDECODE": "1"}
         with mock.patch.dict(os.environ, env):
-            code, _ = self.fix([], model=contextlib.nullcontext(aidos.ask_claude), **options)
+            code, _ = self.fix([], model=contextlib.nullcontext(aidos.ask_claude), max_chars=aidos.MAX_CHARS, **options)
         return code, json.loads((bin / "call.json").read_text())
 
     def left_over(self):
@@ -169,6 +188,14 @@ class AidosTest(unittest.TestCase):
                 self.fix([FIXED], file=file)
         self.assertEqual((secret.read_text(), FakeModel.calls), (BROKEN, 0))
 
+    def test_claude_may_get_a_longer_file_than_the_local_model(self):
+        long = "# note\n" * 3000
+        self.cart.write_text(long + BROKEN)
+        with self.assertRaises(SystemExit):
+            self.fix([FIXED])
+        code, _ = self.fix_with_claude(json.dumps({"is_error": False, "result": f"```python\n{long}{FIXED}```"}))
+        self.assertEqual((code, self.cart.read_text()), (0, long + FIXED))
+
     def test_keeps_windows_line_endings(self):
         self.cart.write_bytes(BROKEN.replace("\n", "\r\n").encode())
         self.fix([FIXED])
@@ -201,6 +228,85 @@ class AidosTest(unittest.TestCase):
     def test_stops_waiting_for_claude_when_the_time_is_up(self):
         code, _ = self.fix_with_claude("", sleep=20, seconds=1)
         self.assertEqual((code, self.cart.read_text()), (1, BROKEN))
+
+    def make_crate(self, code, dependencies=""):
+        (self.root / "src").mkdir()
+        (self.root / "Cargo.toml").write_text('[package]\nname = "cart"\nversion = "0.1.0"\nedition = "2021"\n' + dependencies)
+        self.lib = self.root / "src" / "lib.rs"
+        self.lib.write_text(code)
+
+    def fix_rust(self, code):
+        answer = json.dumps({"is_error": False, "result": f"Done:\n```rust\n{code}```\n"})
+        return self.fix_with_claude(answer, file="src/lib.rs", test="cargo test", seconds=60, rounds=1)
+
+    def test_fixes_rust(self):
+        self.make_crate(RUST_CODE + RUST_TESTS)
+        code, call = self.fix_rust(RUST_FIXED + RUST_TESTS)
+        self.assertEqual((code, self.lib.read_text()), (0, RUST_FIXED + RUST_TESTS))
+        self.assertIn("```rust\n", call["prompt"])
+        self.assertFalse((self.root / "target").exists())
+
+    def test_shows_claude_the_failing_rust_test_file(self):
+        self.make_crate(RUST_CODE)
+        (self.root / "tests" / "passing.rs").write_text("#[test]\nfn fine() {}\n")
+        test = "#[test]\nfn adds() {\n    assert_eq!(cart::total(&[1, 2]), 3);\n}\n"
+        (self.root / "tests" / "total.rs").write_text(test)
+        code, call = self.fix_rust(RUST_FIXED)
+        self.assertEqual(code, 0)
+        self.assertIn(f"tests/total.rs:\n```rust\n{test}", call["prompt"])
+        self.assertNotIn("fn fine", call["prompt"])
+
+    def test_claude_cannot_change_the_tests_in_a_rust_file(self):
+        self.make_crate(RUST_CODE + RUST_TESTS)
+        code, _ = self.fix_rust(RUST_CODE.replace("cart::total(&[]), 0", "1, 1") + RUST_TESTS.replace("3)", "2)"))
+        self.assertEqual((code, self.lib.read_text()), (1, RUST_CODE + RUST_TESTS))
+
+    def test_stops_when_cargo_itself_fails(self):
+        self.make_crate(RUST_CODE + RUST_TESTS, '[dependencies]\nnot-downloaded-aidos = "1"\n')
+        with self.assertRaisesRegex(SystemExit, "cargo fetch"):
+            self.fix_rust(RUST_FIXED)
+        self.assertFalse((self.outside / "bin" / "call.json").exists())
+
+    def test_a_cargo_failure_after_a_warning_is_not_the_codes_fault(self):
+        warning = "warning: unused\n  --> src/lib.rs:1:1\n"
+        with self.assertRaises(SystemExit):
+            aidos.check_tests_ran(["cargo", "test"], False, warning + "error: could not parse dep info\n")
+        for error in ("error[E0308]: mismatched types\n --> src/lib.rs:1:1\n", "error: expected `;`\n  --> src/lib.rs:1:1\n"):
+            aidos.check_tests_ran(["cargo", "test"], False, warning + error)
+
+    def test_stops_when_no_rust_test_runs(self):
+        self.make_crate("pub fn total() {}\n")
+        with self.assertRaisesRegex(SystemExit, "ไม่ได้รันเทสต์"):
+            self.fix_rust(RUST_FIXED)
+
+    def test_rust_code_cannot_touch_the_home_or_the_project(self):
+        self.make_crate("""
+#[test]
+fn locked_in() {
+    let home = env!("CARGO_HOME").strip_suffix("/.cargo").unwrap();
+    assert!(std::fs::canonicalize(env!("CARGO_HOME")).is_ok()); // cargo does this for every dependency
+    assert!(std::fs::read_dir(home).is_err());
+    assert!(std::fs::read(format!("{home}/.zshenv")).is_err());
+    assert!(std::fs::write(format!("{home}/.cargo/aidos-test"), "x").is_err());
+    assert!(std::fs::write("src/lib.rs", "x").is_err());
+    assert!(std::net::TcpListener::bind("127.0.0.1:0").is_err());
+}
+""")
+        passed, output = step.run_command(self.root, ["cargo", "test"], 60)
+        self.assertTrue(passed, output)
+
+    def test_a_hanging_rust_test_is_killed(self):
+        self.make_crate("""
+#[test]
+fn hangs() {
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/pid"), std::process::id().to_string()).unwrap();
+    loop { std::thread::sleep(std::time::Duration::from_secs(1)); }
+}
+""")
+        passed, output = step.run_command(self.root, ["cargo", "test"], 8)
+        self.assertEqual((passed, output), (False, "timed out after 8s"))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "target" / "pid").read_text()), 0)
 
 
 if __name__ == "__main__":
