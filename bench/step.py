@@ -3,10 +3,13 @@
 All state is in the work directory, so a step can be killed at any point.
 """
 
+import contextlib
 import json
 import os
 import re
 import resource
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,14 +28,25 @@ SANDBOX = f"""
 (allow file-write-data (literal "/dev/null"))
 """
 
+# cargo starts the compiler and the tests, reads its own folders and writes only target and Cargo.lock
+CARGO_HOME = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+RUSTUP_HOME = Path(os.environ.get("RUSTUP_HOME", Path.home() / ".rustup")).resolve()
+CARGO_SANDBOX = f"""
+(allow process-fork)
+(allow file-read* (subpath "{CARGO_HOME}") (subpath "{RUSTUP_HOME}"))
+; cargo asks where its folder really is, which needs a look at every folder above it, not in them
+(allow file-read-metadata {" ".join(f'(literal "{folder}")' for folder in CARGO_HOME.parents)})
+(deny file-read* (literal "{CARGO_HOME}/credentials.toml") (literal "{CARGO_HOME}/credentials"))
+"""
+
 # What stays the same comes first: the server only reads a prompt from its first change on.
 PROMPT = """Fix the bug in {file} so that all tests pass.
-Reply with the complete new {file} in one ```python code block.
+Reply with the complete new {file} in one ```{language} code block.
 
 {tests}
 
 {file}:
-```python
+```{language}
 {code}
 ```
 
@@ -48,7 +62,7 @@ Test output:
 DIFF = re.compile(r"\n\nFirst differing .*?(?=\n(?:={70}|-{70})\n)", re.DOTALL)
 NOISE = re.compile(r'^(?:={70}|-{70}|Traceback .*|  File "(?:\S*/)?test_\w+\.py".*|[ ~^]*)\n', re.MULTILINE)
 
-# the last line of unittest or pytest
+# the last line of unittest, pytest or cargo test
 PASSED = re.compile(r"^OK\b|\b\d+ passed\b")
 
 
@@ -57,21 +71,45 @@ def limit_resources():
     resource.setrlimit(resource.RLIMIT_FSIZE, (1_000_000, 1_000_000))
 
 
+def limit_cargo():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1_000_000_000, 1_000_000_000))  # programs are large
+
+
+def is_cargo(command):
+    return Path(command[0]).name == "cargo"
+
+
 def run_command(workdir, command, timeout_s=TEST_TIMEOUT_S):
-    """Runs unittest or pytest in the sandbox. Returns (passed, output)."""
+    """Runs unittest, pytest or cargo test in the sandbox. Returns (passed, output)."""
     with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryFile() as out:
         # tests may write temporary files, but not in the project
         sandbox = f'{SANDBOX}(allow file-write* (subpath "{Path(scratch).resolve()}"))'
         env = {"PATH": os.environ["PATH"], "TMPDIR": scratch}
         env |= {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
+        cargo = is_cargo(command)
+        if cargo:
+            target = Path(workdir).resolve() / "target"
+            target.mkdir(exist_ok=True)
+            lock = target.with_name("Cargo.lock")
+            sandbox += f'{CARGO_SANDBOX}(allow file-write* (subpath "{target}") (literal "{lock}"))'
+            env |= {"CARGO_HOME": str(CARGO_HOME), "RUSTUP_HOME": str(RUSTUP_HOME)}
+            env |= {"CARGO_TARGET_DIR": str(target), "CARGO_NET_OFFLINE": "true"}
+            command = [shutil.which(command[0]) or command[0], *command[1:]]
+        proc = subprocess.Popen(
+            ["sandbox-exec", "-p", sandbox, *command], cwd=workdir, env=env,
+            stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+            preexec_fn=limit_cargo if cargo else limit_resources, start_new_session=cargo,
+        )
         try:
-            code = subprocess.run(
-                ["sandbox-exec", "-p", sandbox, *command], cwd=workdir, env=env,
-                stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                timeout=timeout_s, preexec_fn=limit_resources,
-            ).returncode
+            code = proc.wait(timeout_s)
         except subprocess.TimeoutExpired:
             return False, f"timed out after {timeout_s}s"
+        finally:
+            if cargo:  # the tests are children of cargo and would live on
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            proc.kill()
+            proc.wait()
         out.seek(0)
         output = out.read().decode(errors="replace")
     # the exit code alone can be faked by code that exits early
@@ -92,8 +130,9 @@ def run_tests(workdir):
 
 def make_prompt(file, code, tests, output):
     """tests: the text of each test file by its name."""
-    blocks = "\n\n".join(f"{name}:\n```python\n{text}\n```" for name, text in tests.items())
-    return PROMPT.format(file=file, code=code, tests=blocks, output=output)
+    language = "rust" if file.endswith(".rs") else "python"
+    blocks = "\n\n".join(f"{name}:\n```{language}\n{text}\n```" for name, text in tests.items())
+    return PROMPT.format(file=file, language=language, code=code, tests=blocks, output=output)
 
 
 def answer(reply):
@@ -102,7 +141,7 @@ def answer(reply):
 
 def read_code(text):
     """The code in the model's answer, or None."""
-    match = re.search(r"```python\n(.*?)```", text, re.DOTALL)
+    match = re.search(r"```(?:python|rust)\n(.*?)^```", text, re.DOTALL | re.MULTILINE)
     return match and match[1]
 
 

@@ -2,9 +2,11 @@
 
 A small layer on macOS/Linux that gets more correct AI work done per minute, using only methods that won a measurement. Formerly "AIOS".
 
-`aidos/`: the tool itself. `aidos.py run` lets Claude Opus (through the `claude` command) fix one Python file on a copy until the tests pass, then asks before it changes the real file. `--local` uses the bench's model instead. Interrupted work is kept in `~/.aidos`. It shares `bench/step.py` and `bench/bench.py`, so run both test files after changing those. From `aidos/`:
+`aidos/`: the tool itself. `aidos.py run` lets Claude Opus (through the `claude` command) fix one Python or Rust file on a copy until the tests pass, then asks before it changes the real file. `--local` uses the bench's model instead. Interrupted work is kept in `~/.aidos`. It shares `bench/step.py` and `bench/bench.py`, so run both test files after changing those. From `aidos/`:
 
-- `python3 test_aidos.py` checks it with a fake model and a fake `claude`
+- `python3 test_aidos.py` checks it with a fake model, a fake `claude` and real `cargo test` runs
+
+For `cargo test` the sandbox also allows child processes, reading `~/.cargo` and `~/.rustup`, and writing `target` and `Cargo.lock` in the copy. There is still no network. Tests inside the Rust file are put back if the model changes them.
 
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
