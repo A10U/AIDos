@@ -1,6 +1,6 @@
 # AIDos
 
-A small layer on macOS/Linux that gets more correct AI work done per minute, using only methods that won a measurement. Formerly "AIOS lab"; the folder keeps its old name.
+A small layer on macOS/Linux that gets more correct AI work done per minute, using only methods that won a measurement. Formerly "AIOS".
 
 `kernel-rs/`: a bare-metal ARM64 kernel (Rust, `no_std`) that runs in QEMU and polices one AI task at a time: step limit, timeout, checkpoints. The model and its tools run on the host.
 
