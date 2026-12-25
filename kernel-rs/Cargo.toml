@@ -1,0 +1,20 @@
+[package]
+name = "kernel-rs"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "kernel-rs"
+test = false # no_std binary; tests boot it in QEMU (test_kernel.py)
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[dependencies]
+heapless = { version = "0.9.4", features = ["serde"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive"] }
+serde-json-core = "0.7.0"
