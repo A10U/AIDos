@@ -9,6 +9,11 @@ Run from `bench/`:
 - `python3 bench.py --runs 2 --crash-at 4 --task inventory` runs the real benchmark and kills everything once, during step 4. All options can be left out. Never run two at once: they share the GPU and spoil the timings
 - `python3 test_bench.py` checks the bench and its sandbox with a fake model
 
+What made the model faster here, measured on an M4 with the 7B model (keep only what wins a measurement):
+
+- Works, in use: speculative decoding (1.6 to 2.9 times), llama.cpp's `--cache-ram` for jobs that share a long context (2.1 times on 6 jobs), checkpoints after a crash (about 30%), a test output without noise (about 23%, 28 paired runs). Rows in `results.jsonl` before 2026-12-25 18:00 used the long test output
+- Did not help: our own kernel (a tie with checkpoints on the host), sorting the queue by context (`--cache-ram` does the same), 4 answers at once and replies with only the changed lines (both slower, one run each), asking for the cause first (no clear difference)
+
 `asm-llm/`: a demo, separate from the bench. ARM64 assembly that boots without an OS and runs a 15M-parameter story model with 8-bit weights. From `asm-llm/`:
 
 - `python3 run.py` to chat, `python3 run.py --check` for a regression check of whole stories

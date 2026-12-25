@@ -45,6 +45,12 @@ Test output:
 """
 
 
+# Reading the prompt takes about as long as writing a short answer, so leave out what the model
+# does not need: rulers, markers, the test's own line numbers and unittest's long explanations.
+DIFF = re.compile(r"\n\nFirst differing .*?(?=\n(?:={70}|-{70})\n)", re.DOTALL)
+NOISE = re.compile(r'^(?:={70}|-{70}|Traceback .*|  File "test_solution\.py".*|[ ~^]*)\n', re.MULTILINE)
+
+
 # shortcut: memory is not limited (macOS ignores RLIMIT_AS), run in a VM before using untrusted tasks
 def limit_resources():
     resource.setrlimit(resource.RLIMIT_FSIZE, (1_000_000, 1_000_000))
@@ -67,7 +73,8 @@ def run_tests(workdir):
     passed = code == 0 and output.rstrip().endswith("OK")
     # paths and timings differ per run and would give the arms different prompts
     output = output.replace(f"{workdir}/", "")
-    return passed, re.sub(r" in \d+\.\d+s", "", output)[-4000:]
+    output = re.sub(r" in \d+\.\d+s", "", output)
+    return passed, NOISE.sub("", DIFF.sub("", output))[-4000:]
 
 
 def ask_model(url, model, seed, prompt, first):

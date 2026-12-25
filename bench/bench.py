@@ -51,7 +51,8 @@ def model_server():
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
     command = ["llama-server", "-m", file(MODEL), "-c", "8192", "-np", "1", "-ngl", "99", "--port", port]
-    command += ["--cache-ram", "0"]
+    # jobs that share a long context read it once, in any order; step.py keeps the arms apart
+    command += ["--cache-ram", "2048"]
     command += ["--spec-type", "ngram-simple,draft-simple", "-md", file(DRAFT), "--spec-draft-n-max", "4"]
     command += ["--spec-ngram-simple-size-n", "6", "--spec-ngram-simple-size-m", "24"]
     url = f"http://127.0.0.1:{port}"
