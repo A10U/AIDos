@@ -36,7 +36,7 @@ TIMEOUT_MS = 120_000
 
 
 @contextlib.contextmanager
-def model_server():
+def model_server(context=8192):
     """Runs MODEL in llama.cpp and yields its address.
 
     Speculative decoding: guess the next words by copying from the prompt or asking the small DRAFT
@@ -50,7 +50,7 @@ def model_server():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
-    command = ["llama-server", "-m", file(MODEL), "-c", "8192", "-np", "1", "-ngl", "99", "--port", port]
+    command = ["llama-server", "-m", file(MODEL), "-c", str(context), "-np", "1", "-ngl", "99", "--port", port]
     # jobs that share a long context read it once, in any order; step.py keeps the arms apart
     command += ["--cache-ram", "2048"]
     command += ["--spec-type", "ngram-simple,draft-simple", "-md", file(DRAFT), "--spec-draft-n-max", "4"]
