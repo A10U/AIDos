@@ -21,6 +21,8 @@ The biggest gain is the model: on one Python bug with hidden tests, the local 7B
 
 Tried and left out: `aidos check`, which asks Opus for tests that expose bugs the current tests miss. On 16 real Python bugs fixed in November and December 2026 it found 9, plain Claude Code 8 (a tie). It cost 35% less and took 11% less time, but in a blind check by Opus only 30 of 60 sampled other reports were worth fixing, against 33 of 39.
 
+`bench/check/` repeats that race. From there: `python3 bugs.py` downloads the 16 bugs to `/tmp/aidos-bugs` (free), `python3 race.py` runs them (about $29 of Claude usage) and `python3 judge.py` judges the other findings (about $2). `results.json` has our scores. The tests that Claude wrote are left out, because many show bugs in other projects that nobody has reported yet.
+
 What made the local model faster, measured on an M4 with the 7B model (keep only what wins a measurement):
 
 - Works, in use: speculative decoding (1.6 to 2.9 times), llama.cpp's `--cache-ram` for jobs that share a long context (2.1 times on 6 jobs), checkpoints after a crash (about 30%), a test output without noise (about 23%, 28 paired runs). Rows in `results.jsonl` before 2026-12-25 18:00 used the long test output

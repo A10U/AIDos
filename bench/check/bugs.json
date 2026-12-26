@@ -1,0 +1,226 @@
+[
+ {
+  "name": "lachand__EV_charger-87",
+  "repo": "lachand/EV_charger",
+  "n": 87,
+  "title": "fix: log a session that a restart caught mid-charge",
+  "sha": "5b4aae56eef64627f32012d17dd10a2749395bd2",
+  "src": "custom_components/tuya_ev_charger/coordinator.py",
+  "tests": [
+   "tests/test_coordinator.py"
+  ],
+  "old": [
+   "tests/test_coordinator.py"
+  ]
+ },
+ {
+  "name": "CycloneDX__cyclonedx-python-lib-1087",
+  "repo": "CycloneDX/cyclonedx-python-lib",
+  "n": 1087,
+  "title": "fix: handle empty CVSS score tuples",
+  "sha": "a8813a0d406d96f587926424e58d140bd168eb5d",
+  "src": "cyclonedx/contrib/vulnerability/cvss.py",
+  "tests": [
+   "tests/test_model_vulnerability.py"
+  ],
+  "old": [
+   "tests/test_model_vulnerability.py"
+  ]
+ },
+ {
+  "name": "tempoxyz__pympp-455",
+  "repo": "tempoxyz/pympp",
+  "n": 455,
+  "title": "fix: require comma separators between auth-params",
+  "sha": "70cb6507a6a2f0d169322b89fd839c1e5c0b047f",
+  "src": "src/mpp/_parsing.py",
+  "tests": [
+   "tests/test_parsing.py"
+  ],
+  "old": [
+   "tests/test_parsing.py"
+  ]
+ },
+ {
+  "name": "Fryyyyy__zeekr_ev_api-49",
+  "repo": "Fryyyyy/zeekr_ev_api",
+  "n": 49,
+  "title": "fix: real-app fingerprint for gateway denylist (fixes #48)",
+  "sha": "aaf08189afe7b47380d5587e3b5aa5605631ec86",
+  "src": "src/zeekr_ev_api/const.py",
+  "tests": [
+   "tests/test_client.py"
+  ],
+  "old": [
+   "tests/test_client.py"
+  ]
+ },
+ {
+  "name": "stickerdaniel__linkedin-mcp-server-1500",
+  "repo": "stickerdaniel/linkedin-mcp-server",
+  "n": 1500,
+  "title": "fix(company): Accept an ampersand in a company slug",
+  "sha": "b70846a9fffc8999a009ec94a655d886ef6829b0",
+  "src": "linkedin_mcp_server/linkedin/identifiers.py",
+  "tests": [
+   "tests/test_identifiers.py"
+  ],
+  "old": [
+   "tests/test_identifiers.py"
+  ]
+ },
+ {
+  "name": "WeblateOrg__wlc-1954",
+  "repo": "WeblateOrg/wlc",
+  "n": 1954,
+  "title": "fix: detect expanded compatibility formula prefixes",
+  "sha": "61135a66472ece6222256aa228c6c6608cdd2fe6",
+  "src": "wlc/output.py",
+  "tests": [
+   "tests/test_output.py"
+  ],
+  "old": [
+   "tests/test_output.py"
+  ]
+ },
+ {
+  "name": "langfuse__langfuse-python-2186",
+  "repo": "langfuse/langfuse-python",
+  "n": 2186,
+  "title": "fix(serializer): avoid expanding SDK and HTTP client internals",
+  "sha": "c0c9f706ad21e7532c0880d5717e6c8574aabe44",
+  "src": "langfuse/_utils/serializer.py",
+  "tests": [
+   "tests/unit/test_serializer.py"
+  ],
+  "old": [
+   "tests/unit/test_serializer.py"
+  ]
+ },
+ {
+  "name": "stickerdaniel__linkedin-mcp-server-1491",
+  "repo": "stickerdaniel/linkedin-mcp-server",
+  "n": 1491,
+  "title": "fix(references): Unwrap redirects without a trailing slash",
+  "sha": "5de115efc314e9244a3686842d543fd135f9a68b",
+  "src": "linkedin_mcp_server/linkedin/link_metadata.py",
+  "tests": [
+   "tests/test_link_metadata.py"
+  ],
+  "old": [
+   "tests/test_link_metadata.py"
+  ]
+ },
+ {
+  "name": "stickerdaniel__linkedin-mcp-server-1498",
+  "repo": "stickerdaniel/linkedin-mcp-server",
+  "n": 1498,
+  "title": "fix(references): Decode redirect targets once",
+  "sha": "ddcc26ae93439e42ab841a1ed5de31d3ca8468c6",
+  "src": "linkedin_mcp_server/linkedin/link_metadata.py",
+  "tests": [
+   "tests/test_link_metadata.py"
+  ],
+  "old": [
+   "tests/test_link_metadata.py"
+  ]
+ },
+ {
+  "name": "mchestr__home-cluster-6620",
+  "repo": "mchestr/home-cluster",
+  "n": 6620,
+  "title": "fix(hermes): check readiness and dependency evidence during alert triage",
+  "sha": "4a0e01ff362021f3fc3bd4033eea4c069eb6910c",
+  "src": "kubernetes/apps/ai/hermes/app/src/alertmanager_evidence.py",
+  "tests": [
+   "kubernetes/apps/ai/hermes/tests/test_alertmanager_kubernetes.py"
+  ],
+  "old": [
+   "kubernetes/apps/ai/hermes/tests/test_alertmanager_kubernetes.py"
+  ]
+ },
+ {
+  "name": "alpacahq__alpaca-py-851",
+  "repo": "alpacahq/alpaca-py",
+  "n": 851,
+  "title": "fix(trading): allow float strike prices in GetOptionContractsRequest (Fixes #514)",
+  "sha": "56096e7f9a653f7996fe119305878a829270690f",
+  "src": "alpaca/trading/requests.py",
+  "tests": [
+   "tests/trading/trading_client/test_option_routes.py"
+  ],
+  "old": [
+   "tests/trading/trading_client/test_option_routes.py"
+  ]
+ },
+ {
+  "name": "Project-Platypus__Platypus-274",
+  "repo": "Project-Platypus/Platypus",
+  "n": 274,
+  "title": "Fix tql2 eigendecomposition used by CMAES",
+  "sha": "c56c60a6c5eee8aed24d773910e3448288e1a367",
+  "src": "platypus/_math.py",
+  "tests": [
+   "platypus/tests/test_math.py"
+  ],
+  "old": [
+   "platypus/tests/test_math.py"
+  ]
+ },
+ {
+  "name": "joshuaswarren__omarchy-ane-999",
+  "repo": "joshuaswarren/omarchy-ane",
+  "n": 999,
+  "title": "fix(pal): unrepresentable weights refuse like non-finite ones",
+  "sha": "e02b5a5dcadadee73cc708cd456a344a2a6fe046",
+  "src": "tools/ane_pal_lut.py",
+  "tests": [
+   "tests/test_ane_pal_lut.py"
+  ],
+  "old": [
+   "tests/test_ane_pal_lut.py"
+  ]
+ },
+ {
+  "name": "K1rL3s__maxo-389",
+  "repo": "K1rL3s/maxo",
+  "n": 389,
+  "title": "fix: StaticSecretToken принимает подчёркивание и не пропускает перевод строки",
+  "sha": "05ee76337ccc1b608c785d129af7d1986389d71c",
+  "src": "src/maxo/transport/webhook/security/secret_token.py",
+  "tests": [
+   "tests/maxo_webhook/test_secret_token.py"
+  ],
+  "old": [
+   "tests/maxo_webhook/test_secret_token.py"
+  ]
+ },
+ {
+  "name": "thedavidweng__gork-build-59",
+  "repo": "thedavidweng/gork-build",
+  "n": 59,
+  "title": "fix(deps): raise JSON security floors without bumping Rust",
+  "sha": "437db4734efcc4acff16aa88a17120b953fb99c0",
+  "src": "maint/scripts/apply_security_floors.py",
+  "tests": [
+   "maint/scripts/test_security_floors.py"
+  ],
+  "old": [
+   "maint/scripts/test_security_floors.py"
+  ]
+ },
+ {
+  "name": "WeblateOrg__wlc-1854",
+  "repo": "WeblateOrg/wlc",
+  "n": 1854,
+  "title": "fix: escape omitted Unicode format controls",
+  "sha": "10997545c98629e3719d5dc1659e8bbcd391282d",
+  "src": "wlc/output.py",
+  "tests": [
+   "tests/test_output.py"
+  ],
+  "old": [
+   "tests/test_output.py"
+  ]
+ }
+]
